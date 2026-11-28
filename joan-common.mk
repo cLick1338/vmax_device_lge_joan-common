@@ -241,6 +241,8 @@ PRODUCT_PACKAGES += \
 
 # Panel colour modes are driven by the composer (Settings > Colors)
 $(call soong_config_set,livedisplay_lge,enable_dm,false)
+# Panel HDR effect (hdr_mode) is not colour-accurate; keep it off and hidden
+$(call soong_config_set,livedisplay_lge,enable_ce,false)
 
 # Lineage Health
 PRODUCT_PACKAGES += \
