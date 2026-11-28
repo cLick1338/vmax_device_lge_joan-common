@@ -37,6 +37,8 @@
 #define __user
 #include "msm_mdp.h"
 
+int vmaxdisplay_request_refresh(void); //vmaxdisplay_refresh.cpp
+
 #define LOG_TAG "vmaxdisplay"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
@@ -63,6 +65,7 @@ static const char *BL_MAX_BRIGHTNESS_PATH = "/sys/class/leds/lcd-backlight/max_b
 #define DEFAULT_CAL_PATH   "/vendor/etc/vmaxdisplay/default_calibration.txt"
 
 #define INOTIFY_POLL_WAIT_MS 50       //Wait for further inotify events before reloading
+#define REFRESH_SETTLE_MS 100         //Quiet time after the last curve write before forcing one frame
 #define MAX_CAL_POINTS 101
 
 /* add_cal_point() stores darkest_visible (+-255) * 4, so |value| <= 1020 */
@@ -816,6 +819,9 @@ static int run_daemon(void) { //main function
     read_bl_event_counter(bl_event_fd);
 
     int last_applied_level = -1;
+    /* PGC writes are cached until the next commit, so a static screen keeps the old curve.
+     * Once writes settle, ask for a single frame. */
+    uint64_t refresh_due_us = 0;
     uint32_t level;
     int screen_on = 1; /* refined against the actual initial level below */
 
@@ -824,8 +830,10 @@ static int run_daemon(void) { //main function
     if (read_sysfs_uint(BL_BRIGHTNESS_PATH, &level) == 0) {
         screen_on = (level != 0);
         LOGD("initial level=%u (screen_on=%d)", level, screen_on);
-        if (apply_level(fb_fd, level) >= 0) {
+        int rc = apply_level(fb_fd, level);
+        if (rc >= 0) {
             last_applied_level = (int)level;
+            if (rc == 0) refresh_due_us = now_us() + REFRESH_SETTLE_MS * 1000;
             if (g_calibrating) calibration_status(g_max_level, level);
         }
     }
@@ -840,9 +848,21 @@ static int run_daemon(void) { //main function
     for (;;) {
         /* Only calibration sessions need a timer to detect a released/crashed lock.
          * Normal operation still sleeps until a display or calibration event. */
-        if (poll(pfds, 3, g_calibrating ? 250 : -1) < 0) {
+        int timeout = g_calibrating ? 250 : -1;
+        if (refresh_due_us) {
+            uint64_t now = now_us();
+            int wait = now >= refresh_due_us ? 0 : (int)((refresh_due_us - now + 999) / 1000);
+            if (timeout < 0 || wait < timeout) timeout = wait;
+        }
+        if (poll(pfds, 3, timeout) < 0) {
             if (errno == EINTR) continue;
             die("poll");
+        }
+
+        if (refresh_due_us && now_us() >= refresh_due_us) {
+            refresh_due_us = 0;
+            if (vmaxdisplay_request_refresh() < 0)
+                LOGW("screen refresh request failed");
         }
 
         int bl_applied = pfds[0].revents != 0;
@@ -888,8 +908,11 @@ static int run_daemon(void) { //main function
             continue;
         }
 
-        if (apply_level(fb_fd, level) < 0)
+        int rc = apply_level(fb_fd, level);
+        if (rc < 0)
             continue; /* last_applied_level untouched, so the next event retries */
+        if (rc == 0)
+            refresh_due_us = now_us() + REFRESH_SETTLE_MS * 1000; /* restarts while a ramp keeps writing */
         last_applied_level = (int)level;
         if (g_calibrating) calibration_status(g_max_level, level);
         stats_report();

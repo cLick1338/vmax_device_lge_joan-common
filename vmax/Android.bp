@@ -1,12 +1,21 @@
 //Vmax
 cc_binary {
     name: "vmaxdisplay",
-    srcs: ["vmaxdisplay.c"],
-    shared_libs: ["liblog"],
+    srcs: [
+        "vmaxdisplay.c",
+        "vmaxdisplay_refresh.cpp",
+    ],
+    shared_libs: [
+        "libbinder",
+        "liblog",
+        "//hardware/qcom-caf/msm8998:libqservice",
+        "libutils",
+    ],
+    header_libs: ["//hardware/qcom-caf/msm8998:display_headers"],
     cflags: [
         "-Wall",
         "-Werror",
-    ],    
+    ],
     vendor: true,
     init_rc: ["vmaxdisplay.rc"],
 }
