@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--Vmax-->
+<resources>
+    <!-- Headphone device port advertises 48 kHz only, but hi-fi outputs play up to 384 kHz -->
+    <bool name="config_ignoreDeviceSampleRates">true</bool>
+</resources>
