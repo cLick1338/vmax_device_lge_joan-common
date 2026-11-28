@@ -845,7 +845,8 @@ static int run_daemon(void) { //main function
             die("poll");
         }
 
-        if (pfds[0].revents)
+        int bl_applied = pfds[0].revents != 0;
+        if (bl_applied)
             read_bl_event_counter(bl_event_fd); /* re-arm on a real event */
 
         int calibration_changed = (pfds[1].revents & POLLIN)
@@ -870,6 +871,15 @@ static int run_daemon(void) { //main function
         if (read_sysfs_uint(BL_BRIGHTNESS_PATH, &level) < 0) {
             LOGW("brightness read failed, skipping");
             continue;
+        }
+
+        if (level == 0) {
+            screen_on = 0;
+        } else if (!screen_on && bl_applied) {
+            /* Writes made while blanked can be lost; force one rewrite once the panel is lit. */
+            screen_on = 1;
+            g_hw_curve_valid = 0;
+            last_applied_level = -1;
         }
 
         if ((int)level == last_applied_level || (int)level == 0) {
