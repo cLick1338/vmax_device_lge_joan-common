@@ -10,8 +10,10 @@ Status: investigation only. Nothing is ported, built or flashed. One source revi
 
 ## Verdict in short
 
-- About 15 small Sultan Alsawaf patches (2019, his wahoo/msm8998 work) are worth porting: MDSS
-  cmd-mode IRQ, pm_qos/cpuidle locking, UFS pm_qos, kgsl fence/alloc hot path, ashmem, binder.
+- About 15 small Sultan Alsawaf patches (2019, his wahoo/msm8998 work) are worth porting:
+  pm_qos/cpuidle locking, UFS pm_qos, kgsl fence/alloc hot path, ashmem, binder, plus small
+  mdss/sync hot-path fixes. The MDSS cmd-mode IRQ patch (KU-1) turned out redundant on joan
+  (see [Display side](#display-side-checked-2026-11-28)).
 - Our kernel is built with `-Os` (`CONFIG_CC_OPTIMIZE_FOR_SIZE=y`). celtare uses `-O2`. This is the
   cheapest change with a likely measurable gain.
 - Their main scheduler work does not fit our kernel and isn't worth porting: a 4.14-era
@@ -46,9 +48,11 @@ Cherry-picks won't apply cleanly: port by hand against LGE/CAF code, one commit 
 
 | ID | Patch | Hash | Tip | Why for joan |
 |---|---|---|---|---|
-| KU-1 | `msm: mdss: Speed up MDP interrupt processing for cmd mode panels` | `276ba9dea62d` | yes | SW43402 is a cmd-mode panel; the pingpong-done path is next to our early-wake fix (`JANK.md`). |
-| KU-2 | `msm: mdss: Speed up mdss_mdp_get_format_params for UBWC formats` | `d2ea3c54679f` | yes | Runs on every commit. |
-| KU-3 | `msm: kgsl: Remove sync debug name generation from hot path` + mdss equivalent | `a1fdf26f5fd3`, `833291960365` | yes | Drops an `snprintf` from each fence on the submit path. |
+| KU-1 | `msm: mdss: Speed up MDP interrupt processing for cmd mode panels` | `276ba9dea62d` | yes | **Demoted, see [Display side](#display-side-checked-2026-11-28).** Measured: the kgsl GPU-active vote already keeps CPU0 out of C2 whenever frames are in flight. |
+| KU-2 | `msm: mdss: Speed up mdss_mdp_get_format_params for UBWC formats` | `d2ea3c54679f` | yes | Joan's layers are `RGBA_8888_UBWC`; today each lookup scans all 66 linear formats first. The two tables share no IDs, so swapping the order is safe. |
+| KU-3 | `msm: kgsl: Remove sync debug name generation from hot path` + mdss equivalent | `a1fdf26f5fd3`, `833291960365` | yes | Drops an `snprintf` from each fence on the submit path. The mdss half is 2–3 `snprintf`s per commit: tiny, but free. |
+| KU-14 | `msm: mdss: Fix uninitialized vsync_time in mdss_mdp_cmd_pingpong_done` | `6d7b61caf0da` | yes | The bug is present in ours (`mdss_mdp_intf_cmd.c:1401`). Harmless today, because the only `cmd_post_flush` handler (AD) ignores `t`. One-line hygiene fix. |
+| KU-15 | `staging: sync: Use an on-stack allocation for fence info ioctl` | `3e700c53586b` | yes | SurfaceFlinger makes ~1 legacy `SYNC_IOC_FENCE_INFO` call per frame (measured: 220 in 4 s), and each one does a 4 KB `kzalloc`. Don't copy the 4 KB stack buffer. Use plain `kmalloc` (no zeroing), or size the buffer to the fence count. |
 | KU-4 | `staging: sync: Add a function to check if a fence has been signaled` + `msm: kgsl: Don't try to wait for fences that have been signaled` | `8ea8d6889b0d`, `dbe2d14489c0` | yes (`kgsl_sync.c:382`) | Skips the waiter setup when a fence has already signaled. |
 | KU-5 | `msm: kgsl: Avoid dynamically allocating small command buffers` + `Don't allocate memory dynamically for temp command buffers` | `e16e25e8af17`, `8772da549de4` | reapplied 2019-07-30 after the "Treewide: Revert dynamic memory allocation" `bf337c09016e` | Removes kmalloc from the ioctl path. Check stack use when porting. |
 | KU-6 | `qos: Don't disable interrupts while holding pm_qos_lock` + `qos: Execute notifier callbacks atomically` | `b2024d0907a1`, `f664cd22fdf8` | partial: tip still has 2 `irqsave` (ours 7) and still uses the blocking notifier | Port what the tip has, not the original commits. pm_qos fires constantly (touch, UFS, GPU). |
@@ -71,9 +75,70 @@ Only needed if we leave the in-kernel LMK: `mm: vmpressure:` ×4 (`908f8639c07b`
   reverted it himself (`e309f80c69a0`). It also overlaps our MDSS early-wake work.
 - `msm: kgsl: Don't allocate memory dynamically for drawobj sync structs`: reverted
   (`54224303b7ce`) and later swept up by `bf337c09016e`. The tip state is unclear; skip it.
-- `msm: mdss: Power on display asynchronously` and `msm: kgsl: Only wake GPU upon ioctl receipt`:
-  these change our display and touch wake behaviour. Retest them against `JANK.md` before
-  considering.
+- `msm: mdss: Power on display asynchronously as early as possible` (`7fa6bff3929f`): at most
+  ~10 ms of a ~373 ms wake, and it rewrites the DSI event handler that LG AOD and our resolution
+  switch depend on. See [Display side](#display-side-checked-2026-11-28).
+- `msm: kgsl: Wake GPU upon receiving an ioctl rather than upon touch input` (`da59537f1142`) and
+  `Only wake GPU upon ioctl receipt when it isn't awake` (`322bbe0ee3d6`): ours wakes the GPU
+  from SLUMBER on touch-down and holds it for `wake_timeout` 100 ms. The ioctl wake throws
+  that head start away, which is the opposite of our early-wake work.
+- `msm: mdss: Don't allocate memory dynamically for small layer buffers` (`3c09250f9e10`) and
+  `… for destination scaler` (`1951fd350c28`): both are live at the tip, after two reverts. They
+  put ~3.7 KB on the atomic-commit ioctl stack: `layer_list[13]` is 2,496 B and `scale_data[2]`
+  is 992 B. That's over `FRAME_WARN=2048`, on a 16 KB stack without `VMAP_STACK`, at the top of a
+  deep call chain. All that to save three small `kzalloc`s per frame.
+- `msm: mdss: Boost CPU and DDR bus when committing a new frame` (`43bf88c8d2f8`), `Mark IRQ and
+  important kthreads as performance critical` (`2d34121bb7e4`): these need Sultan's boost and
+  IRQ-pinning infrastructure, which is not ported.
+- `mdss: move to async probe` (`03b749440972`): affects boot time only and risks probe ordering
+  with the LGE panel code.
+
+## Display side (checked 2026-11-28)
+
+The display/mdss/sync work was traced on the device during a notification-shade
+expand/collapse over the keyguard: ftrace `msm_low_power`, `irq`, `kgsl` and `mdss` events, plus
+strace of SurfaceFlinger. Each MDP and GPU IRQ has affinity 0-3 and is serviced on CPU0
+(`MDSS` IRQ 316, `kgsl` IRQ 161). Little-cluster C-states: C0 WFI 43 µs, C1 86 µs (never used),
+C2 power collapse 612 µs.
+
+**KU-1 is redundant here.** All 101 MDSS IRQs that woke CPU0 woke it from WFI, and none from C2.
+The other 10 arrived while CPU0 was busy. kgsl already votes
+`PM_QOS_CPU_DMA_LATENCY`: 501 µs while ACTIVE, 101 µs on wakeup (CAF defaults, no dts override),
+both below C2's 612 µs. While the GPU was awake, CPUs 0-3 had 0 C2 entries; while it was in
+SLUMBER, 97–99 % of their idle time was C2. KU-1 would only help overlay-only commits with the GPU
+asleep (video playback), and those aren't latency-bound.
+
+**Hidden prerequisite, and a trade-off.** Our GICv3 driver doesn't report effective affinity
+(`GENERIC_IRQ_EFFECTIVE_AFF_MASK` is off), so every `PM_QOS_REQ_AFFINE_IRQ` request (kgsl, DSI,
+venus, dwc3, and KU-1/KU-8 if ported) covers the whole 0-3 mask instead of the one target CPU.
+The cpuidle notifier IPIs that whole mask synchronously on every change (`cpuidle.c:639`).
+celtare's tree fixes this with upstream `irqchip/gic-v3: Report that effective affinity is a
+single target` (`9d52d37eab3c`, 4 lines). It also needs `genirq: Add IRQD_SINGLE_TARGET`, which
+we lack (`f31078b5825f`, the effective-mask core, is already in). Porting it saves power: CPUs 1-3
+may power-collapse during animations. It could also cost jank, because RenderThread runs on
+little cores (`joan-settings-scroll-perf`) and would then pay C2 exit latency. Test it on its
+own, before KU-8 and before any KU-1 port, with the `JANK.md` evdev swipes plus a battery
+comparison.
+
+**Wake latency.** Atrace from `fb0 blank 0` to the end of the first kickoff is ~373 ms:
+
+| Phase (composer thread) | ms |
+|---|---|
+| unblank ioctl → first kickoff | 4 |
+| frame programming | 6 |
+| DSI on + panel power + reset (inside `flush_kickoff`) | 30 |
+| `dsi_panel_on`: LG on-command | 250 |
+| post-on waits (CAF vsync + LG 60 ms, intentional per `JANK.md`) | 83 |
+
+Panel power-on already runs inside the first kickoff, so the async-power patch could start it
+only ~10 ms earlier. The 250 ms is mostly declared waits in
+`qcom,mdss_dsi_sw43402_dsc_qhd_cmd_dv4_0` (qhd timing) `qcom,mdss-dsi-on-command`, 221 ms in
+total: 60 ms after sleep-out (`0x11`), 90 ms after `CE …`, 70 ms after the repeated `E7 …`.
+Trimming them is a panel-timing question for LG's sequence, not a kernel port, and needs
+screen-on testing for flicker or init failures. Treat it as a separate lead.
+
+**Display port order:** KU-2, KU-14, KU-3 (mdss), KU-15. They are independent, each one commit;
+build with `m bootimage`. The GICv3 effective-affinity patch is its own experiment (above).
 
 ## Not worth taking (and why)
 
@@ -102,7 +167,7 @@ Only needed if we leave the in-kernel LMK: `mm: vmpressure:` ×4 (`908f8639c07b`
 
 1. Port KU-12 alone first: build with `m bootimage`, boot-test, and compare jank on the same
    test runs as `JANK.md`. That gives a baseline before the code patches.
-2. Port KU-1 to KU-11 as separate commits on `vmax-22.2` in `kernel/lge/msm8998`, building after
+2. Port KU-2 to KU-11 and KU-14/15 as separate commits on `vmax-22.2` in `kernel/lge/msm8998`, building after
    each.
 3. Full build and flash only with the user's go-ahead, via `device/lge/joan/build-release.sh`.
 4. Other msm8998 kernels could be checked the same way later (Sultan's own wahoo trees, other
