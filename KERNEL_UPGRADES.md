@@ -4,9 +4,55 @@
 Handoff document, started 2026-11-28. Goal: find performance work in other msm8998 4.4 kernels
 that our `kernel/lge/msm8998` (LineageOS + Vmax, 4.4.302) lacks, and port the parts that suit joan.
 
-Status: investigation only. Nothing is ported, built or flashed. One source reviewed so far:
+Status: one source reviewed so far,
 [celtare21/kernel_essential_msm8998-1](https://github.com/celtare21/kernel_essential_msm8998-1)
-(Essential PH-1, "mata"). Scope set by the user: **performance only**.
+(Essential PH-1, "mata"). Scope set by the user: **performance only**. KU-2, KU-3 (mdss half),
+KU-14 and KU-15 are ported on kernel branch `display-ports`:
+
+| ID | Commit |
+|---|---|
+| KU-2 | `26cb8ba761e8` |
+| KU-14 | `ffde512c61e3` |
+| KU-3 (mdss half) | `c7c99fd931a8` |
+| KU-15 | `1ce7b7fd3569` |
+
+The branch is in worktree `kernel/lge/msm8998/.claude/worktrees/display-ports`. Its out-of-tree
+`Image.gz` builds with 0 warnings. It is not on `vmax-22.2`, not pushed, and not device-tested.
+Nothing else is ported.
+
+## Next focus
+
+These four came out of the display tracing (details in
+[Display side](#display-side-checked-2026-11-28)). Each one affects the whole SoC, not just the
+display.
+
+1. **GICv3 effective affinity.** Our GICv3 driver doesn't report the single CPU that services
+   an IRQ. So every `PM_QOS_REQ_AFFINE_IRQ` request (kgsl, venus, dwc3, DSI, and KU-8/KU-1 if
+   ported) covers the whole 0-3 affinity mask. Every traced IRQ was serviced on CPU0.
+   - Fix: upstream `9d52d37eab3c` plus `genirq: Add IRQD_SINGLE_TARGET`, about 10 lines.
+     `f31078b5825f`, the effective-mask core, is already in.
+   - This is the biggest non-display lever found, and a trade: CPUs 1-3 regain C2 during GPU
+     activity (power), but RenderThread on little cores pays C2 exit latency (jank).
+   - Test it alone: `JANK.md` evdev swipes plus a battery comparison.
+   - Check whether KU-8's gain depends on it before porting KU-8.
+2. **KU-7 first among the pm_qos patches.** kgsl moves its vote between 101 µs (wakeup), 501 µs
+   (active) and default on every GPU wake and idle. Each aggregate change runs
+   `cpuidle_latency_notify` → a synchronous `smp_call_function_many` to the whole mask
+   (`cpuidle.c:639`), which today is CPUs 0-3 because of item 1. KU-7 removes that IPI storm.
+   Port it before KU-1–KU-5 and alongside KU-6.
+3. **kgsl `qcom,pm-qos-active-latency` as a battery knob.** While the GPU is awake, CPUs 0-3 make
+   0 C2 entries; while it is in SLUMBER, 97–99 % of their idle time is C2. Joan's dts doesn't set
+   the property, so the CAF default of 501 µs applies, which is below C2's 612 µs. Raising it
+   above 612 lets the little cluster power-collapse during rendering. Plausibly this vote is what
+   keeps little-core RenderThread responsive today (`joan-settings-scroll-perf`), so treat it as
+   a measured experiment, not a default change. Do it after item 1, which changes the vote's
+   scope.
+4. **Function tracing doesn't work on this kernel.** The `function` and `function_graph` tracers
+   record nothing for functions that demonstrably ran (`mdss_dsi_on`, `mdss_fb_blank_sub`).
+   Tracepoints work: `msm_low_power`, `irq`, `kgsl`, `mdss` and its atrace markers. The cause was
+   not investigated (`-Os`, clang 19 or `DYNAMIC_FTRACE`/mcount setup are candidates). Fixing it
+   unblocks kernel-function timing for every later perf investigation, including the KU-12
+   `-O2` comparison.
 
 ## Verdict in short
 
@@ -54,9 +100,9 @@ Cherry-picks won't apply cleanly: port by hand against LGE/CAF code, one commit 
 | KU-14 | `msm: mdss: Fix uninitialized vsync_time in mdss_mdp_cmd_pingpong_done` | `6d7b61caf0da` | yes | The bug is present in ours (`mdss_mdp_intf_cmd.c:1401`). Harmless today, because the only `cmd_post_flush` handler (AD) ignores `t`. One-line hygiene fix. |
 | KU-15 | `staging: sync: Use an on-stack allocation for fence info ioctl` | `3e700c53586b` | yes | SurfaceFlinger makes ~1 legacy `SYNC_IOC_FENCE_INFO` call per frame (measured: 220 in 4 s), and each one does a 4 KB `kzalloc`. Don't copy the 4 KB stack buffer. Use plain `kmalloc` (no zeroing), or size the buffer to the fence count. |
 | KU-4 | `staging: sync: Add a function to check if a fence has been signaled` + `msm: kgsl: Don't try to wait for fences that have been signaled` | `8ea8d6889b0d`, `dbe2d14489c0` | yes (`kgsl_sync.c:382`) | Skips the waiter setup when a fence has already signaled. |
-| KU-5 | `msm: kgsl: Avoid dynamically allocating small command buffers` + `Don't allocate memory dynamically for temp command buffers` | `e16e25e8af17`, `8772da549de4` | reapplied 2019-07-30 after the "Treewide: Revert dynamic memory allocation" `bf337c09016e` | Removes kmalloc from the ioctl path. Check stack use when porting. |
+| KU-5 | `msm: kgsl: Avoid dynamically allocating small command buffers` + `Don't allocate memory dynamically for temp command buffers` | `e16e25e8af17`, `8772da549de4` | reapplied 2019-07-30 after the "Treewide: Revert dynamic memory allocation" `bf337c09016e` | Removes kmalloc from the ioctl path. Check frame sizes when porting: 16 KB stack, no `VMAP_STACK`, `FRAME_WARN=2048` (see the mdss layer-buffer skip). |
 | KU-6 | `qos: Don't disable interrupts while holding pm_qos_lock` + `qos: Execute notifier callbacks atomically` | `b2024d0907a1`, `f664cd22fdf8` | partial: tip still has 2 `irqsave` (ours 7) and still uses the blocking notifier | Port what the tip has, not the original commits. pm_qos fires constantly (touch, UFS, GPU). |
-| KU-7 | `cpuidle: Optimize pm_qos notifier callback` + its FIXUP | `966538b02427`, `f3d68a45332d` | verify | Ours wakes every idle CPU on each QoS change (`cpuidle.c:305`). |
+| KU-7 | `cpuidle: Optimize pm_qos notifier callback` + its FIXUP | `966538b02427`, `f3d68a45332d` | verify | **Next focus #2.** On each aggregate QoS change, ours sends a synchronous IPI to every CPU in the request mask (`cpuidle.c:639`). kgsl alone changes its vote on every GPU wake and idle. |
 | KU-8 | `scsi: ufs: Only apply pm_qos to the CPU servicing UFS interrupts` | `1b7b4b52e192` | yes | Today storage I/O blocks deep idle on a whole CPU group. |
 | KU-9 | `scsi: ufs: Remove 10 ms CPU idle latency unvote timeout` + dts latency 70 → 100 us | `d6e916ccb238`, `d17781eb66fb` | yes (`<100 100>`) | Ours: `msm8998.dtsi:1870` `<70 70>`. Power win; check for I/O latency regressions. |
 | KU-10 | `staging: android: ashmem: Get rid of the big mutex lock` | `c8cfd9f40b9c` | yes (0 `ashmem_mutex` locks vs our 9) | A16 still uses ashmem on some paths. |
@@ -154,6 +200,11 @@ build with `m bootimage`. The GICv3 effective-affinity patch is its own experime
 - **Simple LMK**: replaces lmkd. If we ever leave the in-kernel LMK, the modern route is a PSI
   backport, which this repo doesn't have.
 - **f2fs GC tuning**: our `/data` is ext4.
+- **CPU retention idle (C1, `ret`)**: `init.qcom.post_boot.sh` disables it on all 8 CPUs,
+  following CAF practice. The dts gives it `ss-power` 449 against WFI's 454, so re-enabling it
+  under the kgsl vote would save almost nothing.
+- **`SYNC_IOC_MERGE` allocation**: SurfaceFlinger makes about 25 calls/s. Each one costs less
+  than the fence-info path that KU-15 already fixed.
 - **The rest**: log silencing, mata-only device code, `proc: kill Google Camera in background`,
   the WireGuard importer, `random.c` backports (security, not speed). The readahead change is
   already 128 KB here.
@@ -167,8 +218,11 @@ build with `m bootimage`. The GICv3 effective-affinity patch is its own experime
 
 1. Port KU-12 alone first: build with `m bootimage`, boot-test, and compare jank on the same
    test runs as `JANK.md`. That gives a baseline before the code patches.
-2. Port KU-2 to KU-11 and KU-14/15 as separate commits on `vmax-22.2` in `kernel/lge/msm8998`, building after
-   each.
-3. Full build and flash only with the user's go-ahead, via `device/lge/joan/build-release.sh`.
-4. Other msm8998 kernels could be checked the same way later (Sultan's own wahoo trees, other
+2. Land `display-ports` (KU-2/3/14/15) on `vmax-22.2` after a `m bootimage` boot test.
+3. Work the [Next focus](#next-focus) items. KU-7 (with KU-6) and the GICv3 effective-affinity
+   patch each get their own commit and their own jank and battery runs.
+4. Port the remaining KU-3 (kgsl half) to KU-11 as separate commits on `vmax-22.2` in
+   `kernel/lge/msm8998`, building after each. Port KU-8 only after the GICv3 decision.
+5. Full build and flash only with the user's go-ahead, via `device/lge/joan/build-release.sh`.
+6. Other msm8998 kernels could be checked the same way later (Sultan's own wahoo trees, other
    joan/judyln kernels). Add each source as its own section.
