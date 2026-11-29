@@ -48,7 +48,7 @@ def main(dirs):
             m, n = summary(d[0][k])
             delta = (m - bm) / bm * 100
             noise = max(bn, n)
-            verdict = "~" if abs(delta) < max(1.0, noise) else ("faster" if delta < 0 else "slower")
+            verdict = "~" if abs(delta) < max(1.0, 1.5 * noise) else ("faster" if delta < 0 else "slower")
             line += f" |     {delta:>+6.1f}% {n:>5.1f} {verdict:<7}"
         print(line)
     pk = [k for k in keys if all(k in d[1] for d in data)]
@@ -57,7 +57,7 @@ def main(dirs):
         for k in pk:
             b = data[0][1][k]
             print(f"{k[0]:<10} {k[1]:<7} {b:>13.0f}" + "".join(f" | {(d[1][k] - b) / b * 100:>+6.1f}%" for d in data[1:]))
-    print("\ndelta < 0 = faster; '~' = within max(1%, IQR spread of either run)")
+    print("\ndelta < 0 = faster; '~' = within max(1%, 1.5x IQR spread of either run)")
 
 
 if __name__ == "__main__":

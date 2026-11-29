@@ -33,5 +33,10 @@ governor, runs every test on cpu0 (little) and cpu4 (big), and restores everythi
 events would multiplex). Results land in `~/android/kbench-results/<date>-<label>/` (`KBENCH_RESULTS`
 overrides): `results.csv`, `freq.csv` (clocks and max tsens per rep; warns on throttling), `perf.csv`, `meta.txt`.
 
-Keep the device idle and on the charger. Reboot-to-run deltas are about 1%, so rerun the baseline
-when a change is that small. In `compare.py`, `~` means the delta is within max(1%, IQR of either run).
+Keep the device idle and on the charger. In `compare.py`, `~` means the delta is within
+max(1%, 1.5 × IQR of either run).
+
+Noise from two back-to-back -Os runs (A/A, 2026-11-29): most tests agree within ±1.5% (IQR ≤ 3%);
+`pagefault`, `mmap`, `stat` and `fork` on some cores up to ±2.5% (IQR 4–11%). `hackbench` spreads 10–40%
+whatever the loop count (task placement), so it only catches large scheduler changes. Reboot-to-reboot
+noise is not measured yet; for a small expected change, also rerun the baseline after a reboot.

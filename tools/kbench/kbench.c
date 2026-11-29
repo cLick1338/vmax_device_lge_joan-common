@@ -214,7 +214,7 @@ static const struct test tests[] = {
 	{ "open", t_open, 100000, "open+fstat+read+close" },
 	{ "stat", t_stat, 200000, "fstatat" },
 	{ "fork", t_fork, 2000, "fork+exit+wait" },
-	{ "pipebw", t_pipebw, 256, "KB (control)" },
+	{ "pipebw", t_pipebw, 1024, "KB (control)" },
 };
 #define NTESTS (sizeof(tests) / sizeof(tests[0]))
 
