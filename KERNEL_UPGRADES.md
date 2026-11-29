@@ -4,10 +4,13 @@
 Handoff document, started 2026-11-28. Goal: find performance work in other msm8998 4.4 kernels
 that our `kernel/lge/msm8998` (LineageOS + Vmax, 4.4.302) lacks, and port the parts that suit joan.
 
-Status: one source reviewed so far,
+Status: two sources reviewed so far,
 [celtare21/kernel_essential_msm8998-1](https://github.com/celtare21/kernel_essential_msm8998-1)
-(Essential PH-1, "mata"). Scope set by the user: **performance only**. KU-2, KU-3 (mdss half),
-KU-14 and KU-15 are ported on kernel branch `display-ports`:
+(Essential PH-1, "mata") and
+[TelegramAt25/android_kernel_lge_msm8998](https://github.com/TelegramAt25/android_kernel_lge_msm8998)
+branch `msg` (see [TelegramAt25](#telegramat25-msg-checked-2026-11-29)). Scope set by the user:
+**performance only**. KU-2, KU-3 (mdss half), KU-14 and KU-15 are ported on kernel branch
+`display-ports`:
 
 | ID | Commit |
 |---|---|
@@ -16,9 +19,14 @@ KU-14 and KU-15 are ported on kernel branch `display-ports`:
 | KU-3 (mdss half) | `c7c99fd931a8` |
 | KU-15 | `1ce7b7fd3569` |
 
-The branch is in worktree `kernel/lge/msm8998/.claude/worktrees/display-ports`. Its out-of-tree
-`Image.gz` builds with 0 warnings. It is not on `vmax-22.2`, not pushed, and not device-tested.
-Nothing else is ported.
+The branch is in worktree `kernel/lge/msm8998/.claude/worktrees/display-ports`. It is not on
+`vmax-22.2`. It has run on the device since release build `20261128235955` (kernel #64), with no
+targeted test yet.
+
+KU-12 is done on kernel branch `compile-opts`, on top of `display-ports` (both pushed to the vmax
+remote as `compile-opts`): `2a0d2775fe35` (-O2) and `28efe3e95233` (clang `-mcpu=cortex-a53`). Its
+signed `boot.img` (kernel #65, from OTA `20261129003144`) was fastboot-flashed on 2026-11-29 and
+benchmarked; see [KU-12 result](#ku-12-result-2026-11-29). Nothing else is ported.
 
 ## Next focus
 
@@ -50,9 +58,9 @@ display.
 4. **Function tracing doesn't work on this kernel.** The `function` and `function_graph` tracers
    record nothing for functions that demonstrably ran (`mdss_dsi_on`, `mdss_fb_blank_sub`).
    Tracepoints work: `msm_low_power`, `irq`, `kgsl`, `mdss` and its atrace markers. The cause was
-   not investigated (`-Os`, clang 19 or `DYNAMIC_FTRACE`/mcount setup are candidates). Fixing it
-   unblocks kernel-function timing for every later perf investigation, including the KU-12
-   `-O2` comparison.
+   not investigated (clang 19 or `DYNAMIC_FTRACE`/mcount setup are candidates; not rechecked on
+   the -O2 kernel). Fixing it unblocks kernel-function timing for every later perf investigation.
+   Until then, `tools/kbench` (joan-common branch `kbench`) measures whole kernel paths.
 
 ## Verdict in short
 
@@ -60,8 +68,9 @@ display.
   pm_qos/cpuidle locking, UFS pm_qos, kgsl fence/alloc hot path, ashmem, binder, plus small
   mdss/sync hot-path fixes. The MDSS cmd-mode IRQ patch (KU-1) turned out redundant on joan
   (see [Display side](#display-side-checked-2026-11-28)).
-- Our kernel is built with `-Os` (`CONFIG_CC_OPTIMIZE_FOR_SIZE=y`). celtare uses `-O2`. This is the
-  cheapest change with a likely measurable gain.
+- Our kernel was built with `-Os` (`CONFIG_CC_OPTIMIZE_FOR_SIZE=y`). celtare uses `-O2`. KU-12
+  switched ours to `-O2` + `-mcpu=cortex-a53`: scheduler and IPC paths got 6–8 % faster on the
+  little cores and 3–5 % on the big cores (measured, see [KU-12 result](#ku-12-result-2026-11-29)).
 - Their main scheduler work does not fit our kernel and isn't worth porting: a 4.14-era
   PELT/WALT scheduler with the schedutil governor. We use SCHED_HMP with the interactive governor.
 - The repo is dead: its last commit is from 2020-03-26, on 4.4.213.
@@ -107,8 +116,12 @@ Cherry-picks won't apply cleanly: port by hand against LGE/CAF code, one commit 
 | KU-9 | `scsi: ufs: Remove 10 ms CPU idle latency unvote timeout` + dts latency 70 → 100 us | `d6e916ccb238`, `d17781eb66fb` | yes (`<100 100>`) | Ours: `msm8998.dtsi:1870` `<70 70>`. Power win; check for I/O latency regressions. |
 | KU-10 | `staging: android: ashmem: Get rid of the big mutex lock` | `c8cfd9f40b9c` | yes (0 `ashmem_mutex` locks vs our 9) | A16 still uses ashmem on some paths. |
 | KU-11 | `binder: Reserve caches for small, high-frequency memory allocations` | `06d9ae6cb68b` | yes | Our binder has no `kmem_cache`. Check against our newer binder (4.4.302 + Lineage). |
-| KU-12 | `-Os` → `-O2` (unset `CONFIG_CC_OPTIMIZE_FOR_SIZE` in `lineageos_joan_defconfig`) | n/a | n/a | Biggest cheap win. Kernel size grows; boot-test and watch for new warnings. |
+| KU-12 | `-Os` → `-O2` (unset `CONFIG_CC_OPTIMIZE_FOR_SIZE` in `lineageos_joan_defconfig`) + clang `-mcpu=cortex-a53` | n/a | n/a | **Done** (`compile-opts`, on device as kernel #65). Kernel 17.8 → 19.8 MB, `boot.img` 21.6 MB of 40 MiB. See [KU-12 result](#ku-12-result-2026-11-29). |
 | KU-13 | Unset `CONFIG_SCHED_DEBUG` | n/a | n/a | Small. Keep `DEBUG_FS`, which our debug tooling uses. |
+| KU-16 | lz4 1.9 decompressor with `FAST_DEC_LOOP` (TelegramAt25) | `6420cad1cfe`, `7f513b91655`, `72a91a91de5` + fixes `9129b7ef46b`, `e2b30700bca`, `2aeedb6b4bf` | yes | zram uses lz4 (`[lz4]` on device), so every zram page-in gets faster. Take the fixes with it. kbench has no zram test yet. |
+| KU-17 | `FORCE_NR_CPUS` (TelegramAt25) | not identified; defconfig sets it | yes | `nr_cpu_ids` becomes a compile-time 8. Needs the Kconfig/cpumask patch, not just the defconfig line. |
+| KU-18 | `mm: speed up mremap by 20x on large regions` + `arm64: select HAVE_MOVE_PMD` (TelegramAt25) | `cecd29e0c23`, `6cf2fdf8f45` | yes | Helps large remaps (ART heaps). Port upstream's later TLB-flush and rmap fixes with it. |
+| KU-19 | Debug config trims (TelegramAt25) | `87ec4486fcd` (sdfat), `7950d777122` (mdss xlog), `b5fcb5d29e8` (rotator evtlog) | yes | sdfat debug/stats, `FB_MSM_MDSS_XLOG_DEBUG` and `MSM_SDE_ROTATOR_EVTLOG_DEBUG` sit in hot paths. Also `IOMMU_DEBUG`/`TESTS`, `MMC_TEST`, `LGE_PM_DEBUG`. Disabling mdss xlog loses a debug tool. |
 
 Only needed if we leave the in-kernel LMK: `mm: vmpressure:` ×4 (`908f8639c07b`, `05f7cc029c5b`,
 `20087c1b6b2b`, `017711eaadf5`, 2020-02-28).
@@ -186,6 +199,55 @@ screen-on testing for flicker or init failures. Treat it as a separate lead.
 **Display port order:** KU-2, KU-14, KU-3 (mdss), KU-15. They are independent, each one commit;
 build with `m bootimage`. The GICv3 effective-affinity patch is its own experiment (above).
 
+## KU-12 result (2026-11-29)
+
+Measured with `tools/kbench` (joan-common branch `kbench`): 11 raw-syscall microbenchmarks on cpu0
+and cpu4, clocks pinned at 1.5552 / 1.9584 GHz, 7 reps, plus a simpleperf kernel-cycles pass.
+Baselines: two -Os runs on kernel #64 (`os-final`, `os-rerun`); -O2 run `o2-mcpu` on kernel #65 at
+similar uptime. Results are in `~/android/kbench-results/`.
+
+| Test | -Os vs -Os | -O2 vs -Os | Kernel cycles/op |
+|---|---|---|---|
+| yield, little | +1.0 % | **−7.7 %** | −6.4 % |
+| pipe round trip, little | +0.3 % | **−7.0 %** | −8.3 % |
+| futex round trip, little | −0.4 % | **−6.3 %** | −6.6 % |
+| mmap+munmap, little | −0.8 % | **−5.2 %** | −4.6 % |
+| pipe, big | +1.5 % | −2.7 % | −10.8 % |
+| futex, big | +0.2 % | −3.2 % | −5.2 % |
+
+- No change in syscall entry (±0.4 %), page faults, or the pipe-copy control: those are dominated
+  by hand-written assembly and page zeroing.
+- `open`/`stat` drift up to ~6 % between identical -Os runs and `hackbench` 10–40 %, so their
+  -O2 deltas are inconclusive.
+- Little cores gain more than big ones, which fits `-mcpu=cortex-a53` tuning for the in-order
+  little cores. The run doesn't separate -O2 from `-mcpu`, and reboot-to-reboot noise isn't
+  measured.
+- The fork's other compile commits don't apply to our clang build: assembler `-mcpu`, dropping
+  `-fconserve-stack` (GCC-only), `-pipe`, `STRIP_ASM_SYMS`. Don't copy "Disable some force-enabled
+  debug options"; it dropped BUG's default-on, which the fork later had to restore.
+
+## TelegramAt25 `msg` (checked 2026-11-29)
+
+LG msm8998 4.4.302 like ours: LineageOS `lineage-22.2` plus 512 commits, including a merge of the
+LineageOS msm8998 common kernel (`los8998/lineage-20`). It already carries many of our vmax commits
+(es9218p TDM, mdss, ftm4). Its changelog, checked against our tree and built `.config`:
+
+- **Take:** -O2 + `-mcpu` (KU-12, done), lz4 FAST_DEC_LOOP (KU-16), `FORCE_NR_CPUS` (KU-17),
+  mremap `HAVE_MOVE_PMD` (KU-18), debug config trims (KU-19), the kgsl half of KU-3 (`c9ebab476df`).
+- **Skip:**
+  - kgsl POPP removal: `/sys/class/kgsl/kgsl-3d0/popp` is already 0 on joan.
+  - exfat: sdfat already handles exFAT (`SDFAT_USE_FOR_EXFAT`).
+  - Underclocking the big cores to 1.958 GHz: a userspace `scaling_max_freq` cap does the same.
+  - The 5.2 vmalloc backport: large and risky, little gain on Android.
+  - The los8998 merge as a whole: too big to review; its useful parts are itemised here.
+  - Errata, UID16, EDAC/RAS, `HAVE_HW_BREAKPOINT`, IPA v2, LGE bootloader log/preself/SMPL:
+    near-zero runtime cost either way. Keep erratum 843419.
+- **The user's call:** SW TTBR0 PAN, hardened usercopy and `HARDEN_BRANCH_PREDICTOR` (Spectre v2;
+  the big cores are A73-derived). PAN is the only one with a likely measurable syscall cost.
+  Default: keep all three.
+- **Also in the fork, not in its changelog:** zram dedup/writeback stack, `mm: Do not reserve
+  memory for users/admins`, and Sultan ion/kgsl/mdss allocation patches that overlap KU-5/KU-15.
+
 ## Not worth taking (and why)
 
 - **Scheduler, locking, RCU and cpufreq backports** (~300 sched, ~250 locking, ~75 RCU, ~124
@@ -216,13 +278,18 @@ build with `m bootimage`. The GICv3 effective-affinity patch is its own experime
 
 ## How to continue
 
-1. Port KU-12 alone first: build with `m bootimage`, boot-test, and compare jank on the same
-   test runs as `JANK.md`. That gives a baseline before the code patches.
-2. Land `display-ports` (KU-2/3/14/15) on `vmax-22.2` after a `m bootimage` boot test.
+1. KU-12 is done and measured. Land `compile-opts` (with `display-ports` under it) on
+   `vmax-22.2`. Optionally split it once: build with only one of -O2 or `-mcpu` to see which flag
+   does the work.
+2. Benchmark each later kernel change with `tools/kbench` (`run.sh <label> -p`, then `compare.py`
+   against the latest baseline). Rerun the baseline after a reboot when the expected effect is
+   under ~5 %.
 3. Work the [Next focus](#next-focus) items. KU-7 (with KU-6) and the GICv3 effective-affinity
    patch each get their own commit and their own jank and battery runs.
 4. Port the remaining KU-3 (kgsl half) to KU-11 as separate commits on `vmax-22.2` in
    `kernel/lge/msm8998`, building after each. Port KU-8 only after the GICv3 decision.
 5. Full build and flash only with the user's go-ahead, via `device/lge/joan/build-release.sh`.
+   The bootloader is unlocked; a boot-only fastboot flash of the signed OTA's `boot.img` is fine
+   when the user asks for it.
 6. Other msm8998 kernels could be checked the same way later (Sultan's own wahoo trees, other
    joan/judyln kernels). Add each source as its own section.
