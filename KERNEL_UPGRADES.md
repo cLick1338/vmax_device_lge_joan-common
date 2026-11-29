@@ -122,6 +122,7 @@ Cherry-picks won't apply cleanly: port by hand against LGE/CAF code, one commit 
 | KU-17 | `FORCE_NR_CPUS` (TelegramAt25) | not identified; defconfig sets it | yes | `nr_cpu_ids` becomes a compile-time 8. Needs the Kconfig/cpumask patch, not just the defconfig line. |
 | KU-18 | `mm: speed up mremap by 20x on large regions` + `arm64: select HAVE_MOVE_PMD` (TelegramAt25) | `cecd29e0c23`, `6cf2fdf8f45` | yes | Helps large remaps (ART heaps). Port upstream's later TLB-flush and rmap fixes with it. |
 | KU-19 | Debug config trims (TelegramAt25) | `87ec4486fcd` (sdfat), `7950d777122` (mdss xlog), `b5fcb5d29e8` (rotator evtlog) | yes | sdfat debug/stats, `FB_MSM_MDSS_XLOG_DEBUG` and `MSM_SDE_ROTATOR_EVTLOG_DEBUG` sit in hot paths. Also `IOMMU_DEBUG`/`TESTS`, `MMC_TEST`, `LGE_PM_DEBUG`. Disabling mdss xlog loses a debug tool. |
+| KU-20 | Cheaper suspend/resume cycle (investigate) | n/a | n/a | Measured 2026-11-29 (see BATTERY_DRAIN.md on branch `qcrild2-dsds-only`): one cycle is 300–520 ms wall and ~0.2 s kernel CPU in `android.system.suspend-service`. The largest piece is `disable_nonboot_cpus` at ~131 ms (7 CPUs, ~19 ms each; dmesg is spammed with `update max cpu_capacity`), plus ~41 ms online. Over 43 h that was 2711 s of kernel CPU from ~13.6k cycles. Cut the cycle count first (qcrild2 fix). Then profile the hotplug path with `pm_print_times` on an unplugged run. |
 
 Only needed if we leave the in-kernel LMK: `mm: vmpressure:` ×4 (`908f8639c07b`, `05f7cc029c5b`,
 `20087c1b6b2b`, `017711eaadf5`, 2020-02-28).
