@@ -37,6 +37,7 @@ Keep the device idle and on the charger. In `compare.py`, `~` means the delta is
 max(1%, 1.5 × IQR of either run).
 
 Noise from two back-to-back -Os runs (A/A, 2026-11-29): most tests agree within ±1.5% (IQR ≤ 3%);
-`pagefault`, `mmap`, `stat` and `fork` on some cores up to ±2.5% (IQR 4–11%). `hackbench` spreads 10–40%
+`pagefault`, `mmap`, `stat` and `fork` on some cores up to ±2.5% (IQR 4–11%); a third run flagged `open`
+on little at −4.5%, so treat single flags under ~5% as noise unless they repeat. `hackbench` spreads 10–40%
 whatever the loop count (task placement), so it only catches large scheduler changes. Reboot-to-reboot
 noise is not measured yet; for a small expected change, also rerun the baseline after a reboot.
